@@ -1,0 +1,11 @@
+このソフトが使っているもの
+- 文字起こし: ReazonSpeech k2 v2 (Reazon Holdings) - Apache License 2.0
+- 重なりの検出: pyannote segmentation 3.0 - MIT License
+- 声を分ける: TIGER-speech - Apache License 2.0
+- 声の見分け: CAM++ (3D-Speaker) - Apache License 2.0
+- 顔の検出: YuNet (OpenCV Zoo) - MIT License
+- 顔の見分け: SFace (OpenCV Zoo) - Apache License 2.0
+- AIの実行: ONNX Runtime Web (Microsoft) - MIT License
+- 動画の読み書き: Mediabunny - Mozilla Public License 2.0 (https://github.com/Vanilagy/mediabunny)
+- フォント: Noto Sans JP, Rounded M+ 1c, Google Fonts - SIL Open Font License 1.1 ほか
+- AACの書き出し: @mediabunny/aac-encoder - Mozilla Public License 2.0。FFmpeg（LGPL 2.1）を含む
