@@ -252,7 +252,7 @@ async function splitOverlaps(x, turns, overlaps, known, prog) {
 async function splitSpan(x, sp, overlaps, vs) {
   const org = Math.max(0, sp.s - .3), tr = await separate(x, org, sp.e + .3), pw = tr.map(powers), rg = [active(pw[0], pw[1]), active(pw[1], pw[0])];
   const both = sum(rg[0], a => sum(rg[1], b => sum(overlaps, o => Math.max(0, Math.min(a.e, b.e, o.e - org + .2) - Math.max(a.s, b.s, o.s - org - .2))))); if (both < .25) return null;
-  const pr = []; for (let i = 0; i < 2; i++) { const g = []; for (const r of rg[i]) g.push(...tr[i].subarray(Math.floor(r.s * SR), Math.floor(r.e * SR))); pr.push(await encode(Float32Array.from(g))); }
+  const pr = []; for (let i = 0; i < 2; i++) { /* 音声の値を push(...) で渡すと、iPhoneでは数秒ぶんで呼び出しの上限を超えて止まる */ const g = rg[i].map(r => tr[i].subarray(Math.floor(r.s * SR), Math.floor(r.e * SR))), y = new Float32Array(sum(g, q => q.length)); let o = 0; for (const q of g) { y.set(q, o); o += q.length; } pr.push(await encode(y)); }
   if (!pr[0] || !pr[1] || dot(pr[0], pr[1]) > .55) return null;
   const sec = rg.map(l => sum(l, L)), sc = (i, v) => v ? dot(pr[i], v.v) : sec[i] >= 1.5 ? .2 : -1; let b = [null, null, -Infinity];
   for (const p of [...vs, null]) for (const q of [...vs, null]) { if (p && p == q) continue; const s = sc(0, p) + sc(1, q); if (s > b[2]) b = [p, q, s]; }
@@ -419,11 +419,12 @@ const DO = {
     if (!words) words = new TextDecoder().decode(await grab('hear-tokens.txt', () => {})).split('\n').map(l => l.replace(/\s+\d+$/, ''));
     await need('overlap', 'voice'); level(x); const known = knownVoices(people);
     const map = await speechMap(x, p => report(12 * p, '声を探しています')); await release('overlap');
-    const speech = tighten(x, map.speech(), map); if (!speech.length) return [];
+    const speech = tighten(x, map.speech(), map); if (!speech.length) return { L: [], bad: '' };
     let turns = await diarize(x, speech, known, p => report(12 + 28 * p, 'だれの声か見分けています')); const ov = map.overlaps();
-    if (overlap && ov.length) { await need('separate'); turns = await splitOverlaps(x, turns, ov, known, p => report(40 + 20 * p, '重なった声を分けています')); await release('separate'); }
+    let bad = ''; // 声を分けられなくても、字幕づくりは最後まで続ける
+    if (overlap && ov.length) { try { await need('separate'); turns = await splitOverlaps(x, turns, ov, known, p => report(40 + 20 * p, '重なった声を分けています')); } catch (e) { console.warn(e); bad = `${e?.name ?? ''} ${e?.message ?? e} ${String(e?.stack ?? '').split('\n').slice(0, 3).join(' ')}`; } await release('separate'); }
     await release('voice'); await need('hear', 'hearDec', 'hearJoin');
-    return captions(x, turns, chars, p => report(60 + 40 * p, '話している内容を聞き取っています'));
+    return { L: await captions(x, turns, chars, p => report(60 + 40 * p, '話している内容を聞き取っています')), bad };
   },
   async identify({ x, people, caps }) { await need('voice'); level(x); const t = []; for (let i = 0; i < caps.length; i++) { report(100 * i / caps.length, 'だれの声か見分けています'); const c = caps[i]; t.push({ id: c.id, s: c.s, e: c.e, v: await encodeAt(x, c.s, c.e), who: '', known: false }); } assign(t, knownVoices(people)); return t.map(q => q.known ? { id: q.id, p: q.who } : { id: q.id, g: +q.who.slice(1) }); },
   // 複数の処理を同時に動かせるかを、小さいAIで確かめる
