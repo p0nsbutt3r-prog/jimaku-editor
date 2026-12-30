@@ -9,3 +9,5 @@
 - 動画の読み書き: Mediabunny - Mozilla Public License 2.0 (https://github.com/Vanilagy/mediabunny)
 - フォント: Noto Sans JP, Rounded M+ 1c, Google Fonts - SIL Open Font License 1.1 ほか
 - AACの書き出し: @mediabunny/aac-encoder - Mozilla Public License 2.0。FFmpeg（LGPL 2.1）を含む
+- 画面の動き: Motion - MIT License (https://github.com/motiondivision/motion)
+- 無音カットと場面の検出は、auto-editor と PySceneDetect の考え方をもとに書き直したもの（元のプログラムは含まない）

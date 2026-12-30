@@ -1,6 +1,6 @@
 // 動画と音の読み込み、書き出し。読み書きには mediabunny と、ブラウザの WebCodecs を使う。
 import * as MB from './lib/mediabunny.min.mjs';
-import { canvas, clamp, place, mosaic, boxAt, paint } from './draw.js';
+import { canvas, clamp, place, mosaic, boxAt, show, free } from './draw.js';
 export class Cancelled extends Error {}
 const stopIf = s => { if (s?.aborted) throw new Cancelled(); };
 const open = f => new MB.Input({ source: new MB.BlobSource(f), formats: MB.ALL_FORMATS });
@@ -30,7 +30,19 @@ export async function frames(file, m, times, side, short, signal, cb) {
   try { const sink = new MB.VideoSampleSink(await inp.getPrimaryVideoTrack()); let i = 0; for await (const s of sink.samplesAtTimestamps(times)) { const t = times[i++]; if (!s) continue; try { stopIf(signal); s.draw(g, 0, 0, w, h); } finally { s.close(); } if (await cb(g.getImageData(0, 0, w, h), t, i / times.length) === false) break; } } finally { inp.dispose(); }
 }
 
+// 場面の切り替わりを探す。PySceneDetect の AdaptiveDetector と同じ考え方で、前のコマとの色の差が、まわりのコマより飛び抜けて大きいところを選ぶ
+export async function scenes(file, m, signal, prog) {
+  const fps = clamp(m.fps || 30, 10, 60), n = Math.max(1, Math.floor(m.dur * fps)), ts = Array.from({ length: n }, (_, i) => (i + .5) / fps), sc = []; let last = null;
+  await frames(file, m, ts, 128, false, signal, ({ data: d }, t, p) => {
+    const N = d.length / 4, x = new Uint8Array(N * 3); for (let i = 0; i < N; i++) { const r = d[i * 4], g = d[i * 4 + 1], b = d[i * 4 + 2], v = Math.max(r, g, b), c = v - Math.min(r, g, b); x[i * 3] = c ? ((v == r ? (g - b) / c : v == g ? 2 + (b - r) / c : 4 + (r - g) / c) * 30 + 180) % 180 : 0; x[i * 3 + 1] = v ? 255 * c / v : 0; x[i * 3 + 2] = v; }
+    let s = 0; if (last) { for (let i = 0; i < x.length; i++) s += Math.abs(x[i] - last[i]); s /= x.length; } last = x; sc.push([t - .5 / fps, s]); prog?.(p);
+  });
+  const o = []; for (let i = 1; i < sc.length; i++) { const s = sc[i][1]; if (s < 15) continue; let a = 0, c = 0; for (let j = Math.max(1, i - 2); j <= Math.min(sc.length - 1, i + 2); j++) if (j != i) { a += sc[j][1]; c++; } if (s >= 3 * Math.max(a / Math.max(1, c), 1e-3) && sc[i][0] - (o.at(-1) ?? 0) >= .6) o.push(sc[i][0]); } return o;
+}
+
 // ---------- 音 ----------
+// 1/30秒ごとの、いちばん大きい音（無音カット用）
+export function loud(x) { const o = new Float32Array(Math.ceil(x.length / 533.34)); for (let i = 0; i < x.length; i++) { const q = i / 533.34 | 0, v = Math.abs(x[i]); if (v > o[q]) o[q] = v; } return o; }
 // 音の速さ（標本化周波数）を変える。折り返しの雑音が出ないように、窓つきsincで補間する
 class Resampler {
   constructor(from, to, ch) { this.r = from / to; this.ch = ch; const c = Math.min(1, to / from) * .94, R = this.R = Math.ceil(12 / c), P = this.P = 128; this.tab = Array.from({ length: P + 1 }, (_, p) => { const t = new Float32Array(R * 2); let s = 0; for (let i = 0; i < R * 2; i++) { const x = i - R + 1 - p / P, w = Math.abs(x) >= R ? 0 : .5 + .5 * Math.cos(Math.PI * x / R); s += t[i] = (x ? Math.sin(Math.PI * x * c) / (Math.PI * x) : c) * w; } for (let i = 0; i < t.length; i++) t[i] /= s; return t; }); this.buf = Array.from({ length: ch }, () => new Float32Array(R)); this.base = -R; this.n = 0; }
@@ -128,7 +140,7 @@ export async function render(job, signal, prog) {
       lim(mix); const ab = new AudioBuffer({ length: n, numberOfChannels: 2, sampleRate: RATE }); ab.copyToChannel(mix[0], 0); ab.copyToChannel(mix[1], 1); await as.add(ab); done += n;
     }
   };
-  const caps = job.caps.map(x => ({ x, a: x.a, b: x.b })), live = new Map();
+  const [CW, CH] = job.base, caps = job.caps.map(x => ({ ...x, pics: null, pk: 0 }));
   try {
     await out.start(); g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
     const held = canvas(W, H), hg = held.getContext('2d', { alpha: false });
@@ -141,7 +153,7 @@ export async function render(job, signal, prog) {
           g.drawImage(held, 0, 0);
           const L = c.tracks.filter(q => ts[i] >= q.s && ts[i] <= q.e).map(q => ({ rect: q.rect, f: boxAt(q.b, ts[i]) }));
           if (L.length) { const ref = view(held, z); mosaic(g, ref.src, ref.w, ref.h, z, L, job.cells, job.blur); }
-          for (const k of caps) { const on = T >= k.a - 1e-4 && T < k.b - 1e-4; if (on && !live.has(k)) live.set(k, paint(k.x, job.unit)); if (!on && live.has(k)) { live.get(k).cv.width = 0; live.delete(k); } if (on) { const p = live.get(k); g.drawImage(p.cv, p.x, p.y); } }
+          for (const k of caps) { const on = T >= k.a - 1e-4 && T < k.b - 1e-4; if (on) show(g, k, T, job.unit, CW, CH); else if (k.pics) free(k); }
           await sound((T + 1) * RATE); await vs.add(T, 1 / fps); i++; prog?.((f0 + i) / total);
         }
       } finally { inp.dispose(); }
