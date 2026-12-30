@@ -1,6 +1,8 @@
 // AIの処理（文字起こし、声と顔の見分け）。画面が固まらないように別の場所（Worker）で動かす。
 // 使い終わったら画面側がWorkerごと閉じて、メモリをすべて返す。
 'use strict';
+// iPhoneでは、AI用のメモリを4GBまで伸ばせる形で頼むと断られることがあるので、上限を下げて頼む
+{ const O = WebAssembly.Memory; const M = function (o) { if (!o?.shared || !(o.maximum > 20000)) return new O(o); let e; for (const maximum of [24576, 16384, 12288, 8192]) try { const m = new O({ ...o, maximum }); m.buffer; self.pages = maximum; return m; } catch (x) { e = x; } throw e; }; M.prototype = O.prototype; WebAssembly.Memory = M; }
 importScripts('lib/ort.wasm.min.js');
 ort.env.wasm.numThreads = +new URLSearchParams(location.search).get('t') || 1; ort.env.logLevel = 'error';
 ort.env.wasm.wasmPaths = new URL('lib/', location.href).href;
@@ -9,7 +11,7 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
 // ---------- モデルの読み込み ----------
 const FILES = {
-  hear: [['hear.onnx.0.bin', 'hear.onnx.1.bin', 'hear.onnx.2.bin', 'hear.onnx.3.bin', 'hear.onnx.4.bin', 'hear.onnx.5.bin'], 154670139],
+  hear: [['hear-graph.onnx.gz.bin'], 5567106, ['hear.onnx.0', 'hear.onnx.1', 'hear.onnx.2', 'hear.onnx.3', 'hear.onnx.4', 'hear.onnx.5'], 154670139], // 重みは別に渡すと、使うメモリが半分で済む
   hearDec: [['hear-dec.onnx.bin'], 2959337], hearJoin: [['hear-join.onnx.bin'], 2696970],
   voice: [['voice.onnx.bin'], 28281165], overlap: [['voice-overlap.onnx.bin'], 5986908], separate: [['voice-separate.onnx.bin'], 9074302],
   faceDet: [['face-detect.onnx.bin'], 232589], faceId: [['face-id.onnx.0.bin', 'face-id.onnx.1.bin'], 38696353]
@@ -39,18 +41,22 @@ async function grab(name, onBytes) {
 }
 async function need(...names) {
   names = names.filter(n => !loaded[n]);
-  const total = names.reduce((s, n) => s + FILES[n][1], 0); let done = 0, net = false;
+  const total = names.reduce((s, n) => s + FILES[n][1] + (FILES[n][3] ?? 0), 0); let done = 0, net = false;
   for (const n of names) {
-    let buf = new Uint8Array(FILES[n][1]), p = 0;
+    let buf = new Uint8Array(FILES[n][1]), p = 0, ext = []; const count = (k, cached) => { done += k; net ||= !cached; report(net ? 100 * done / total : null, net ? `AIをダウンロードしています（初回だけ）${Math.round(done / 1e6)} / ${Math.round(total / 1e6)} MB` : 'AIを準備しています'); };
     for (const f of FILES[n][0]) {
-      const b = await grab(f, (k, cached) => { done += k; net ||= !cached; report(net ? 100 * done / total : null, net ? `AIをダウンロードしています（初回だけ）${Math.round(done / 1e6)} / ${Math.round(total / 1e6)} MB` : 'AIを準備しています'); });
+      const b = FILES[n][0].length > 1 ? await grab(f, count) : (buf = await grab(f, count));
+      if (FILES[n][0].length == 1) { p = b.length; break; }
       if (p + b.length > buf.length) throw Error('AIのファイルが正しく読み込めませんでした');
       buf.set(b, p); p += b.length;
     }
-    if (p != buf.length) throw Error('AIのファイルが正しく読み込めませんでした');
+    if (p != FILES[n][1]) throw Error('AIのファイルが正しく読み込めませんでした');
+    for (const f of FILES[n][2] ?? []) ext.push({ path: f, data: await grab(f + '.bin', count) });
+    if (ext.length && ext.reduce((s, x) => s + x.data.length, 0) != FILES[n][3]) throw Error('AIのファイルが正しく読み込めませんでした');
+    if (FILES[n][0][0].endsWith('.gz.bin')) buf = new Uint8Array(await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
     report(null, 'AIを準備しています');
-    loaded[n] = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: n != 'separate', ...(n == 'separate' ? { executionMode: 'parallel' } : {}) /* parallelにしないと、このAIだけ準備に40秒以上かかる */ });
-    buf = null;
+    loaded[n] = await ort.InferenceSession.create(buf, { executionProviders: ['wasm'], graphOptimizationLevel: 'all', enableCpuMemArena: n != 'separate', ...(ext.length ? { externalData: ext } : {}), ...(n == 'separate' ? { executionMode: 'parallel' } : {}) /* parallelにしないと、このAIだけ準備に40秒以上かかる */ });
+    buf = ext = null;
   }
 }
 async function release(...names) { for (const n of names) if (loaded[n]) { await loaded[n].release(); delete loaded[n]; } }
@@ -432,4 +438,4 @@ const DO = {
   followFrame: ({ d, w, h }) => followFrame({ d, w, h })
 };
 let chain = Promise.resolve();
-onmessage = ({ data: { id, cmd, args } }) => { chain = chain.then(async () => { report = (pct, msg) => postMessage({ id, pct, msg }); try { postMessage({ id, ok: 1, r: await DO[cmd](args ?? {}) }); } catch (e) { postMessage({ id, ok: 0, e: String(e?.message ?? e) }); } }); };
+onmessage = ({ data: { id, cmd, args } }) => { chain = chain.then(async () => { report = (pct, msg) => postMessage({ id, pct, msg }); try { postMessage({ id, ok: 1, r: await DO[cmd](args ?? {}) }); } catch (e) { postMessage({ id, ok: 0, e: String(e?.message ?? e), at: `${cmd} ${ort.env.wasm.numThreads}本 上限${(self.pages ?? 0) / 16}MB ${Object.keys(loaded).join('+')} ${String(e?.name ?? '')}` }); } }); };
