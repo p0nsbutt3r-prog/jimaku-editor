@@ -109,8 +109,8 @@ for (const e of [v, v2]) {
 function recover() { const n = performance.now(); if (n - trouble < 5000) return stop(); trouble = n; const on = playing; for (const e of [v, v2]) e.dataset.m = ''; for (const m in urls) { if (Object.values(AU).some(x => x.m == m)) continue; URL.revokeObjectURL(urls[m]); delete urls[m]; } const h = at(T); if (h) load(h, true); if (on) starting(); }
 const source = (e, m, u) => { e.dataset.m = m; e.seen = false; e.to = null; e.src = u; };
 // 音は、できるだけ動画からそのまま出す。Web Audioを通すと、ワイヤレスイヤホンなどの遅れをiPhoneが直してくれず、絵より遅れて聞こえる
-function loud(e, x) { if (!e.gain && x != 1 && x != 0 && ac) { e.gain = ac.createGain(); ac.createMediaElementSource(e).connect(e.gain).connect(ac.destination); } if (e.gain) e.gain.gain.value = x; e.muted = e.gain ? false : x == 0; }
-const pace = (e, c) => { e.defaultPlaybackRate = c.speed; if (e.playbackRate != c.speed) e.playbackRate = c.speed; e.preservesPitch = true; };
+function loud(e, x) { if (!old) { e.muted = true; return; } if (!e.gain && x != 1 && x != 0 && ac) { e.gain = ac.createGain(); ac.createMediaElementSource(e).connect(e.gain).connect(ac.destination); } if (e.gain) e.gain.gain.value = x; e.muted = e.gain ? false : x == 0; }
+const pace = (e, c) => { e.defaultPlaybackRate = c.speed; if (e.playbackRate != c.speed) e.playbackRate = c.speed; e.preservesPitch = old; };
 function swap() { [v, v2] = [v2, v]; v.classList.remove('back'); v2.classList.add('back'); v2.pause(); if (!v2.gain) v2.muted = true; else v2.gain.gain.value = 0; v2.to = v2.key = null; want = null; shot = null; }
 const clear = e => { if (e.dataset.m || e.src) { e.dataset.m = ''; e.removeAttribute('src'); e.load(); } };
 function load(h, force) {
@@ -136,6 +136,7 @@ function lead(n, left, now) {
   const rest = (c.in - v2.currentTime) / c.speed, off = rest - left; if (v2.fit == 1 && v2.pre > .1 && left > .12 && Math.abs(off) > .025) { v2.fit = 2; v2.playbackRate = c.speed * clamp(rest / Math.max(.05, left - .06), .5, 3); } else if (v2.fit == 2 && (Math.abs(off) < .01 || left < .06)) { v2.fit = 3; pace(v2, c); }
 }
 function audio(start) {
+  if (!old) return;
   for (const i in AU) if (!aud(i)) { AU[i].e.pause(); AU[i].g?.disconnect(); delete AU[i]; }
   for (const a of P.audio) {
     const L = aLen(a), d = T - a.t, on = playing && !held && d >= 0 && d < L; let x = AU[a.id]; if (!x) { if (!start || !files[a.m]) continue; const e = new Audio(urlOf(a.m)); e.preload = 'auto'; x = AU[a.id] = { e, m: a.m, g: ac.createGain(), lead: 0, at: 0 }; x.g.gain.value = 0; ac.createMediaElementSource(e).connect(x.g).connect(ac.destination); }
@@ -153,8 +154,67 @@ function audio(start) {
 }
 const playIcon = n => { const i = icon(n); $('play').replaceChildren(i); spr(i, { transform: 'scale(.6)' }, .4, .35); };
 let wait = 0, slow = 0;
+// 音は動画の再生から切り離し、クリップとBGMを先にまぜてから、すきまなく並べて鳴らす。iPhoneの動画は、
+// 動かし始めや音を出し始めに0.3秒以上止まることがあるので、音の時計に絵を合わせる（oldは、音を読む機能がない古いiOS用）
+let old = !('AudioDecoder' in self && 'Worker' in self), song = null;
+const cutsKey = () => P.clips.map(c => [c.m, c.in, c.out, c.speed, c.vol]).join() + '|' + P.audio.map(a => [a.m, a.t, a.in, a.out, a.vol, a.loop, a.fi, a.fo]).join();
+// ワイヤレスイヤホンなどで、音が耳に届くまでの遅れ
+const delay = () => { const l = ac.outputLatency || ac.baseLatency || 0; return l > 0 && l < .6 ? l : 0; };
+function mute() { const me = song; song = null; if (me) band.send({ open: true, id: ++band.id }); if (me) for (const n of me.nodes) { try { n.stop(); } catch {} } }
+function sing() {
+  mute(); const me = song = { T0: T, t0: null, put: 0, wait: [], nodes: new Set(), key: cutsKey(), lag: 0, n: 0, go: null, fix: false, sk: 0 };
+  me.id = ++band.id; band.send({ open: true, id: me.id, clips: P.clips.map(c => ({ ...c, file: files[c.m], m: P.media[c.m] && { dur: P.media[c.m].dur, audio: P.media[c.m].audio } })), audio: P.audio.map(a => ({ ...a, file: files[a.m], m: { dur: P.media[a.m].dur } })), total: total(), from: T }); fill(me);
+}
+// 音をまぜる裏方とのやりとり
+const band = { id: 0, w: null, got: null, send(m) { if (!this.w) { this.w = new Worker('mix.js', { type: 'module' }); this.w.onmessage = ({ data: d }) => { if (d.id == this.id) this.got?.(d); }; this.w.onerror = e => { e.preventDefault?.(); this.w = null; this.got?.({ bad: e.message || '音の準備ができませんでした' }); }; } this.w.postMessage(m); } };
+function fill(me) {
+  let asked = 0; const ask = () => { if (song != me || me.end) return; if (me.t0 != null && me.put + asked * .25 - (ac.currentTime - me.t0) > 3 || me.t0 == null && me.put + asked * .25 >= 1.5) return setTimeout(ask, 60); asked++; band.send({ id: me.id, sec: .25 }); if (asked < 3) ask(); };
+  band.got = d => { if (song != me) return; if (d.bad) { console.warn(d.bad); if (playing) { old = true; starting(); } return; } if (asked) asked--; if (!d.mix) { me.end = true; return; } const b = ac.createBuffer(2, d.mix[0].length, 48000); b.copyToChannel(d.mix[0], 0); b.copyToChannel(d.mix[1], 1); if (me.t0 == null) me.wait.push([b, me.put]); else emit(me, b, me.put); me.put += b.duration; ask(); }; ask();
+}
+function emit(me, b, at) { const w = me.t0 + at, n = ac.currentTime + .005; if (w + b.duration <= n) return; const s = ac.createBufferSource(); s.buffer = b; s.connect(ac.destination); w >= n ? s.start(w) : s.start(n, n - w); me.nodes.add(s); s.onended = () => { me.nodes.delete(s); s.disconnect(); }; }
+// 音の時計で進める1コマ
+function beat() {
+  const L = layout(), now = performance.now(), me = song, h = at(T); if (!L[cur] || !h || !me) return stop();
+  if (begin != null) {
+    if (me.t0 == null) {
+      if (now - begin > 6000) { begin = now; if (ac.state != 'running') return stop(); recover(); return; }
+      if (ac.state != 'running') { ac.resume(); return; } const slow = now - begin;
+      if (!me.end && me.put < .25 || slow < 3000 && (want != null || v.seeking || v.readyState < 2 || v.readyState < 3 && slow < 600)) return;
+      if (want == null && !v.seeking && Math.abs(v.currentTime - h.src) > .1 && slow < 3000) return goto(h.src);
+      me.lag = delay(); me.t0 = ac.currentTime + .03; for (const [b, t] of me.wait) emit(me, b, t); me.wait = null;
+    }
+    if (ac.currentTime - me.t0 + late < me.lag) return; begin = null; me.go = { t: now, at: v.currentTime }; v.play().catch(e => { if (e.name == 'NotAllowedError' && playing) stop(); }); return;
+  }
+  // 電話などで音が止められたら、こちらも止める
+  if (ac.state != 'running') { wait ||= now; ac.resume(); if (now - wait > 1000) stop(); return; } wait = 0;
+  if (++me.n % 20 == 0) { if (me.key != cutsKey()) { T = clamp(T, 0, total()); load(at(T), true); return starting(); } const d = delay(); if (Math.abs(d - me.lag) > .04) me.lag = d; }
+  // 音の用意が間に合わなかったら、いまの場所からそろえ直す
+  if (!me.end && me.put - (ac.currentTime - me.t0) < .02) { load(at(T), true); return starting(); }
+  T = clamp(me.T0 + Math.max(0, ac.currentTime - me.t0 - me.lag), 0, total()); if (T >= total() - .005) { T = total(); return stop(); }
+  const x = L[cur], c = x.c, n = L[cur + 1] && { ...L[cur + 1], i: cur + 1, src: L[cur + 1].c.in }, left = x.t1 - T, join = n && n.c.m == c.m && Math.abs(n.c.in - c.out) < .05;
+  if (n && !join && left < 6) lead(n, left, now);
+  if (n && left <= .008) {
+    if (join) { cur = n.i; pace(v, n.c); }
+    else if (!urlOf(n.c.m)) load(n, true);
+    // 絵の用意が遅れても音は止めず、用意ができしだい切り替える
+    else if (ready(n) && v2.t0 != null && (n.c.in - v2.currentTime) / n.c.speed < .03) { swap(); cur = n.i; pace(v, n.c); me.go = null; me.fix = false; }
+    else if (T > n.t1) { cur = n.i; load(at(T), true); v.play().catch(() => {}); }
+    else if (left < -.05 && !v.paused) v.pause();
+    return;
+  }
+  follow(me, c, c.in + (T - x.t0) * c.speed, now);
+}
+// 絵が音からずれたら、速さを少し変えて追いつかせる
+function follow(me, c, to, now) {
+  if (v.seeking || want != null) { slow ||= now; if (now - slow > 6000) { slow = now; recover(); } return; } slow = 0; if (v.ended) return;
+  if (v.paused) { me.pz ||= now; if (now - me.pz > 700) { me.pz = now; v.play().catch(() => {}); } return; } me.pz = 0;
+  if (me.go) { const g = v.currentTime - me.go.at; if (g < .004 && now - me.go.t < 1000) return; if (g >= .004) late = clamp(late * .5 + ((now - me.go.t) / 1000 - g / c.speed) * .5, 0, .35); me.go = null; }
+  const e = (v.currentTime - to) / c.speed; if (Math.abs(e) > .5) { if (now - me.sk > 1500) { me.sk = now; v.currentTime = clamp(to + .15 * c.speed, c.in, c.out); } return; }
+  if (Math.abs(e) > .045) me.fix = true; if (!me.fix) return; if (Math.abs(e) < .015) { me.fix = false; pace(v, c); return; } const r = c.speed * (1 - Math.sign(e) * clamp(Math.ceil(Math.abs(e) * 20) / 20, .05, .3)); if (Math.abs(v.playbackRate - r) > .01) v.playbackRate = r;
+}
 function play() {
   if (!P.clips.length) return; until = null; try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+  if (!ac && !old) { const A = self.AudioContext ?? self.webkitAudioContext; try { ac = new A({ sampleRate: 48000, latencyHint: 'interactive' }); } catch { ac = new A(); } }
   if (!ac && (P.audio.length || P.clips.some(c => c.vol != 1 && c.vol != 0))) ac = new (self.AudioContext ?? self.webkitAudioContext)({ latencyHint: 'interactive' }); ac?.resume();
   // 指ですべらせた勢いが残っていたら止めて、いま見えている場所から始める
   if (auto < 0 && Math.abs(tl.scrollLeft / pps - T) > .5 / pps) T = clamp(tl.scrollLeft / pps, 0, total()); tl.style.overflowX = 'hidden'; requestAnimationFrame(() => tl.style.overflowX = '');
@@ -164,15 +224,19 @@ function play() {
   load(at(T), true); if (v.no) v.play().catch(() => {}); if (ac && P.audio.length) audio(true); starting(); playIcon('pause'); cancelAnimationFrame(loop.id); loop.id = requestAnimationFrame(loop);
 }
 // 動画もBGMも、新しい場所への移動が終わるのを待ってから、そろえて鳴らし始める
-function starting() { if (!v.no) v.pause(); v2.pause(); v2.to = v2.key = null; loud(v, 0); held = true; begin = performance.now(); if (ac) audio(true); }
+function starting() {
+  if (!old) { v.pause(); v2.pause(); v2.to = v2.key = null; loud(v, 0); begin = performance.now(); sing(); return; }
+  if (!v.no) v.pause(); v2.pause(); v2.to = v2.key = null; loud(v, 0); held = true; begin = performance.now(); if (ac) audio(true); }
 function started(now) {
   const h = at(T); if (!h || now - begin < 4000 && (want != null || v.seeking || v.readyState < 2 || v.readyState < 3 && now - begin < 600 || Object.values(AU).some(x => x.e.seeking) && now - begin < 1000)) return false;
   if (want == null && !v.seeking && Math.abs(v.currentTime - h.src) > .1 && now - begin < 4000) { goto(h.src); return false; }
   begin = null; held = false; hush = { e: v, t: v.currentTime, at: now }; v.play().then(() => { v.no = 0; }, e => { if (e.name == 'NotAllowedError') { v.no = 1; stop(); } }); return true;
 }
-function stop() { if (!playing) return; playing = held = false; begin = hush = null; v.pause(); v2.pause(); v2.to = v2.key = null; for (const i in AU) AU[i].e.pause(); playIcon('play'); screen(); }
+function stop() { if (!playing) return; playing = held = false; begin = hush = null; mute(); v.pause(); v2.pause(); v2.to = v2.key = null; for (const i in AU) AU[i].e.pause(); playIcon('play'); screen(); }
 function loop() {
-  if (!playing) return; const L = layout(), x = L[cur], now = performance.now(); if (!x) return stop();
+  if (!playing) return;
+  if (!old) { beat(); if (playing) { if (until != null && T >= until) { until = null; stop(); } tick(); screen(); loop.id = requestAnimationFrame(loop); } else tick(); return; }
+  const L = layout(), x = L[cur], now = performance.now(); if (!x) return stop();
   if (begin != null && !started(now)) { tick(); screen(); loop.id = requestAnimationFrame(loop); return; }
   if (hush && (hush.e != v || !v.seeking && v.currentTime > hush.t + .04 || now - hush.at > 1500)) { hush = null; loud(v, x.c.vol); }
   if (!v.seeking && want == null && v.readyState > 1) {
