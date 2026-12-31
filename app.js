@@ -96,7 +96,7 @@ ov.onpointerdown = e => {
 };
 
 // ---------- 再生 ----------
-let want = null, held = false, late = .07, trouble = 0; const AU = {};
+let want = null, held = false, late = .07, trouble = 0, begin = null, hush = null; const AU = {};
 const urlOf = m => urls[m] ??= files[m] ? URL.createObjectURL(files[m]) : '';
 // iPhoneは、まだ一度も動かしていない動画の絵を出さない。読み込んだ直後は、同じ場所でも必ず一度動かす
 function goto(t) { want = t; if (v.readyState < 1 || v.seeking) return; want = null; if (!v.seen || Math.abs(v.currentTime - t) > .004) { v.seen = true; v.currentTime = Math.max(t, .001); } else screen(); }
@@ -106,7 +106,7 @@ for (const e of [v, v2]) {
   e.addEventListener('error', () => { if (e == v && e.dataset.m) recover(); else e.dataset.m = ''; });
 }
 // 動画が読めなくなったら（長く裏に置いたあとなど）、つなぎ直して同じ場所から続ける
-function recover() { const n = performance.now(); if (n - trouble < 5000) return stop(); trouble = n; const on = playing; for (const e of [v, v2]) e.dataset.m = ''; for (const m in urls) { if (Object.values(AU).some(x => x.m == m)) continue; URL.revokeObjectURL(urls[m]); delete urls[m]; } const h = at(T); if (h) load(h, true); if (on) v.play().catch(() => {}); }
+function recover() { const n = performance.now(); if (n - trouble < 5000) return stop(); trouble = n; const on = playing; for (const e of [v, v2]) e.dataset.m = ''; for (const m in urls) { if (Object.values(AU).some(x => x.m == m)) continue; URL.revokeObjectURL(urls[m]); delete urls[m]; } const h = at(T); if (h) load(h, true); if (on) starting(); }
 const source = (e, m, u) => { e.dataset.m = m; e.seen = false; e.to = null; e.src = u; };
 // 音は、できるだけ動画からそのまま出す。Web Audioを通すと、ワイヤレスイヤホンなどの遅れをiPhoneが直してくれず、絵より遅れて聞こえる
 function loud(e, x) { if (!e.gain && x != 1 && x != 0 && ac) { e.gain = ac.createGain(); ac.createMediaElementSource(e).connect(e.gain).connect(ac.destination); } if (e.gain) e.gain.gain.value = x; e.muted = e.gain ? false : x == 0; }
@@ -119,25 +119,27 @@ function load(h, force) {
   const same = v.dataset.m == h.c.m; if (!same) { source(v, h.c.m, u); if (!playing) v.load(); }
   pace(v, h.c); loud(v, h.c.vol); cur = h.i; if (force || !same || Math.abs(v.currentTime - h.src) > .12) goto(h.src);
 }
-function seek(t, keep) { T = clamp(t, 0, total()); const h = at(T); if (h) load(h, true); else { clear(v); clear(v2); cur = -1; } audio(); tick(keep); screen(); }
+function seek(t, keep) { T = clamp(t, 0, total()); const h = at(T); if (h) load(h, true); else { clear(v); clear(v2); cur = -1; } if (playing) starting(); audio(); tick(keep); screen(); }
 // 次のカットの頭を、裏の動画で開いて待たせておく
 function prep(n) {
   const u = urlOf(n.c.m); if (!u) return; const t = n.c.in; if (v2.dataset.m != n.c.m) source(v2, n.c.m, u), v2.to = t, v2.load(); else if (v2.to != t) { v2.to = t; if (v2.readyState) v2.currentTime = Math.max(t, .001); }
   pace(v2, n.c); if (v2.gain) v2.gain.gain.value = 0; else v2.muted = true;
 }
-const ready = n => v2.dataset.m == n.c.m && v2.to == n.c.in && !v2.seeking && v2.readyState > 2;
+const ready = n => v2.dataset.m == n.c.m && v2.to == n.c.in && !v2.seeking && v2.readyState > 1;
 function audio(start) {
   for (const i in AU) if (!aud(i)) { AU[i].e.pause(); AU[i].g?.disconnect(); delete AU[i]; }
   for (const a of P.audio) {
     const L = aLen(a), d = T - a.t, on = playing && !held && d >= 0 && d < L; let x = AU[a.id]; if (!x) { if (!start || !files[a.m]) continue; const e = new Audio(urlOf(a.m)); e.preload = 'auto'; x = AU[a.id] = { e, m: a.m, g: ac.createGain(), lead: 0, at: 0 }; x.g.gain.value = 0; ac.createMediaElementSource(e).connect(x.g).connect(ac.destination); }
     const D = P.media[a.m].dur, pos = a.loop ? (a.in + Math.max(0, d)) % D : a.in + Math.max(0, d); x.e.loop = !!a.loop;
+    const now = performance.now(), aim = () => { const q = pos + x.lead; return a.loop ? q % D : Math.min(q, D); }, to = () => { const q = aim(); if (Math.abs(x.e.currentTime - q) > .03) x.e.currentTime = q; x.from = q; x.at = now; };
     // iPhoneは、指で押した瞬間に鳴らし始めた音しか、あとから鳴らせない。先に全部の音を一度動かしておく
-    if (start && !x.ok) { x.ok = 1; x.g.gain.value = 0; x.e.play().then(() => { if (!(playing && T >= a.t && T < a.t + aLen(a))) x.e.pause(); }).catch(() => { x.ok = 0; }); }
-    if (!on) { if (!start && !x.e.paused) x.e.pause(); continue; }
+    if (start) { x.g.gain.value = 0; if (!x.ok) { x.ok = 1; x.e.play().catch(() => {}); } x.e.pause(); if (d >= 0 && d < L) to(); continue; }
+    if (!on) { x.g.gain.value = 0; if (!x.e.paused) x.e.pause(); continue; }
     // 動かした直後は、音が出るまで少し遅れる。続けて直すと音が途切れるので、落ち着いてから直し、遅れの分は次から先回りする
-    const now = performance.now(), to = () => { const q = pos + x.lead; x.e.currentTime = a.loop ? q % D : Math.min(q, D); x.at = now; };
-    if (x.e.paused) { to(); x.e.play().catch(() => {}); } else if (now - x.at > 1200 && !x.e.seeking && x.e.readyState > 2) { let off = pos - x.e.currentTime; if (a.loop && Math.abs(off) > D / 2) off -= Math.sign(off) * D; if (Math.abs(off) > .12) { x.lead = clamp(x.lead + off, 0, .5); to(); } }
-    x.g.gain.value = a.vol * (a.fi ? clamp(d / a.fi, 0, 1) : 1) * (a.fo ? clamp((L - d) / a.fo, 0, 1) : 1);
+    if (x.e.paused) { to(); x.e.play().catch(() => { x.ok = 0; }); } else if (now - x.at > 1200 && !x.e.seeking && x.e.readyState > 2) { let off = pos - x.e.currentTime; if (a.loop && Math.abs(off) > D / 2) off -= Math.sign(off) * D; if (Math.abs(off) > .12) { x.lead = clamp(x.lead + off, 0, .5); to(); } }
+    // 新しい場所から鳴り始めるまでは音を出さない（移動する前の場所の音が、少し残って聞こえるため）
+    if (x.from != null && !x.e.seeking && (Math.abs(x.e.currentTime - x.from) > .04 || now - x.at > 1000)) x.from = null;
+    x.g.gain.value = x.from != null ? 0 : a.vol * (a.fi ? clamp(d / a.fi, 0, 1) : 1) * (a.fo ? clamp((L - d) / a.fo, 0, 1) : 1);
   }
 }
 const playIcon = n => { const i = icon(n); $('play').replaceChildren(i); spr(i, { transform: 'scale(.6)' }, .4, .35); };
@@ -145,14 +147,25 @@ let wait = 0, slow = 0;
 function play() {
   if (!P.clips.length) return; until = null; try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
   if (!ac && (P.audio.length || P.clips.some(c => c.vol != 1 && c.vol != 0))) ac = new (self.AudioContext ?? self.webkitAudioContext)({ latencyHint: 'interactive' }); ac?.resume();
-  if (T >= total() - .05) T = 0; playing = true; wait = slow = 0; load(at(T)); v.play().catch(() => {});
-  // iPhoneは、指で押したときに一度動かした動画しか、あとから自動で動かせない。裏の動画もここで一度動かしておく
-  if (!v2.ok && P.clips.length > 1) { const e = v2, L = layout(), n = L[cur + 1]; if (n) prep(n); if (e.dataset.m) { if (!e.gain) e.muted = false; const p = e.play(); if (!e.gain) e.muted = true; p?.then(() => { e.ok = 1; if (e == v2) { e.pause(); if (e.to != null) e.currentTime = Math.max(e.to, .001); } }).catch(() => {}); } }
-  if (ac && P.audio.length) audio(true); playIcon('pause'); requestAnimationFrame(loop);
+  // 指ですべらせた勢いが残っていたら止めて、いま見えている場所から始める
+  if (auto < 0 && Math.abs(tl.scrollLeft / pps - T) > .5 / pps) T = clamp(tl.scrollLeft / pps, 0, total()); tl.style.overflowX = 'hidden'; requestAnimationFrame(() => tl.style.overflowX = '');
+  if (T >= total() - .05) T = 0; playing = true; wait = slow = 0;
+  // iPhoneは、指で押したときに一度動かした動画しか、あとから自動で動かせない。表と裏の両方を、ここで一度動かしておく
+  for (const e of [v, v2]) if (!e.ok) { e.ok = 1; e.muted = true; e.play().catch(() => {}); e.pause(); }
+  load(at(T), true); if (v.no) v.play().catch(() => {}); if (ac && P.audio.length) audio(true); starting(); playIcon('pause'); cancelAnimationFrame(loop.id); loop.id = requestAnimationFrame(loop);
 }
-function stop() { if (!playing) return; playing = held = false; v.pause(); v2.pause(); v2.to = null; for (const i in AU) AU[i].e.pause(); playIcon('play'); screen(); }
+// 動画もBGMも、新しい場所への移動が終わるのを待ってから、そろえて鳴らし始める
+function starting() { if (!v.no) v.pause(); v2.pause(); v2.to = null; loud(v, 0); held = true; begin = performance.now(); if (ac) audio(true); }
+function started(now) {
+  const h = at(T); if (!h || now - begin < 4000 && (want != null || v.seeking || v.readyState < 2 || v.readyState < 3 && now - begin < 600 || Object.values(AU).some(x => x.e.seeking) && now - begin < 1000)) return false;
+  if (want == null && !v.seeking && Math.abs(v.currentTime - h.src) > .1 && now - begin < 4000) { goto(h.src); return false; }
+  begin = null; held = false; hush = { e: v, t: v.currentTime, at: now }; v.play().then(() => { v.no = 0; }, e => { if (e.name == 'NotAllowedError') { v.no = 1; stop(); } }); return true;
+}
+function stop() { if (!playing) return; playing = held = false; begin = hush = null; v.pause(); v2.pause(); v2.to = null; for (const i in AU) AU[i].e.pause(); playIcon('play'); screen(); }
 function loop() {
   if (!playing) return; const L = layout(), x = L[cur], now = performance.now(); if (!x) return stop();
+  if (begin != null && !started(now)) { tick(); screen(); loop.id = requestAnimationFrame(loop); return; }
+  if (hush && (hush.e != v || !v.seeking && v.currentTime > hush.t + .04 || now - hush.at > 1500)) { hush = null; loud(v, x.c.vol); }
   if (!v.seeking && want == null && v.readyState > 1) {
     slow = 0; const c = x.c, left = (c.out - v.currentTime) / c.speed, n = L[cur + 1] && { ...L[cur + 1], i: cur + 1, src: L[cur + 1].c.in }, join = n && n.c.m == c.m && Math.abs(n.c.in - c.out) < .05;
     if (n && !join && left < 6) { prep(n); if (left < late && ready(n) && v2.paused) { v2.t0 = now; v2.play().catch(() => {}); } }
@@ -166,7 +179,7 @@ function loop() {
       // 電話や通知などで止められたら、もう一度動かす。だめなら、止まった表示にそろえる
       if (v.paused) { wait ||= now; if (now - wait > 1500) return stop(); if (now - wait > 250) v.play().catch(() => {}); } else wait = 0; }
   } else { slow ||= now; if (now - slow > 6000) { slow = now; recover(); } }
-  if (until != null && T >= until) { until = null; stop(); } if (ac) audio(); tick(); screen(); requestAnimationFrame(loop);
+  if (until != null && T >= until) { until = null; stop(); } if (ac) audio(); tick(); screen(); loop.id = requestAnimationFrame(loop);
 }
 $('play').onclick = () => playing ? stop() : play();
 document.addEventListener('visibilitychange', () => { if (document.hidden) { stop(); flush(); } });
