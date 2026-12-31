@@ -111,7 +111,7 @@ const source = (e, m, u) => { e.dataset.m = m; e.seen = false; e.to = null; e.sr
 // 音は、できるだけ動画からそのまま出す。Web Audioを通すと、ワイヤレスイヤホンなどの遅れをiPhoneが直してくれず、絵より遅れて聞こえる
 function loud(e, x) { if (!e.gain && x != 1 && x != 0 && ac) { e.gain = ac.createGain(); ac.createMediaElementSource(e).connect(e.gain).connect(ac.destination); } if (e.gain) e.gain.gain.value = x; e.muted = e.gain ? false : x == 0; }
 const pace = (e, c) => { e.defaultPlaybackRate = c.speed; if (e.playbackRate != c.speed) e.playbackRate = c.speed; e.preservesPitch = true; };
-function swap() { [v, v2] = [v2, v]; v.classList.remove('back'); v2.classList.add('back'); v2.pause(); if (!v2.gain) v2.muted = true; else v2.gain.gain.value = 0; v2.to = null; want = null; shot = null; }
+function swap() { [v, v2] = [v2, v]; v.classList.remove('back'); v2.classList.add('back'); v2.pause(); if (!v2.gain) v2.muted = true; else v2.gain.gain.value = 0; v2.to = v2.key = null; want = null; shot = null; }
 const clear = e => { if (e.dataset.m || e.src) { e.dataset.m = ''; e.removeAttribute('src'); e.load(); } };
 function load(h, force) {
   held = false; const u = urlOf(h.c.m); if (!u) { clear(v); cur = h.i; return; }
@@ -120,12 +120,21 @@ function load(h, force) {
   pace(v, h.c); loud(v, h.c.vol); cur = h.i; if (force || !same || Math.abs(v.currentTime - h.src) > .12) goto(h.src);
 }
 function seek(t, keep) { T = clamp(t, 0, total()); const h = at(T); if (h) load(h, true); else { clear(v); clear(v2); cur = -1; } if (playing) starting(); audio(); tick(keep); screen(); }
-// 次のカットの頭を、裏の動画で開いて待たせておく
-function prep(n) {
-  const u = urlOf(n.c.m); if (!u) return; const t = n.c.in; if (v2.dataset.m != n.c.m) source(v2, n.c.m, u), v2.to = t, v2.load(); else if (v2.to != t) { v2.to = t; if (v2.readyState) v2.currentTime = Math.max(t, .001); }
-  pace(v2, n.c); if (v2.gain) v2.gain.gain.value = 0; else v2.muted = true;
+// 次のカットを、裏の動画で開いて待たせておく。left は今のカットの残り秒数。
+// 動画は、動かし始めの音が欠けやすい。そこで頭より少し前から音を消して動かしておき、つなぎ目で音を出す
+const keyOf = n => n.c.id + '|' + n.c.in + '|' + n.c.speed;
+function prep(n, left) {
+  const u = urlOf(n.c.m); if (!u || v2.key == keyOf(n)) return; v2.pause(); v2.key = keyOf(n); v2.pre = clamp(Math.min(.35, n.c.in / n.c.speed, left - .35), 0, 1); v2.to = n.c.in - v2.pre * n.c.speed; v2.t0 = null; v2.fit = 0;
+  if (v2.dataset.m != n.c.m) { const t = v2.to; source(v2, n.c.m, u); v2.to = t; v2.load(); } else if (v2.readyState) v2.currentTime = Math.max(v2.to, .001); pace(v2, n.c); loud(v2, 0);
 }
-const ready = n => v2.dataset.m == n.c.m && v2.to == n.c.in && !v2.seeking && v2.readyState > 1;
+const ready = n => v2.key == keyOf(n) && !v2.seeking && v2.readyState > 1;
+// 裏の動画を、つなぎ目でちょうど次のカットの頭に来るように走らせる
+function lead(n, left, now) {
+  prep(n, left); if (!ready(n)) return; const c = n.c;
+  if (v2.t0 == null) { if (left <= v2.pre + late) { v2.t0 = now; v2.play().catch(() => {}); if (v2.pre < .03) loud(v2, c.vol); } return; }
+  const go = v2.currentTime - v2.to; if (go < .004) return; if (!v2.fit) { v2.fit = 1; late = clamp(late * .5 + ((now - v2.t0) / 1000 - go / c.speed) * .5, 0, .35); }
+  const rest = (c.in - v2.currentTime) / c.speed, off = rest - left; if (v2.fit == 1 && v2.pre > .1 && left > .12 && Math.abs(off) > .025) { v2.fit = 2; v2.playbackRate = c.speed * clamp(rest / Math.max(.05, left - .06), .5, 3); } else if (v2.fit == 2 && (Math.abs(off) < .01 || left < .06)) { v2.fit = 3; pace(v2, c); }
+}
 function audio(start) {
   for (const i in AU) if (!aud(i)) { AU[i].e.pause(); AU[i].g?.disconnect(); delete AU[i]; }
   for (const a of P.audio) {
@@ -155,26 +164,26 @@ function play() {
   load(at(T), true); if (v.no) v.play().catch(() => {}); if (ac && P.audio.length) audio(true); starting(); playIcon('pause'); cancelAnimationFrame(loop.id); loop.id = requestAnimationFrame(loop);
 }
 // 動画もBGMも、新しい場所への移動が終わるのを待ってから、そろえて鳴らし始める
-function starting() { if (!v.no) v.pause(); v2.pause(); v2.to = null; loud(v, 0); held = true; begin = performance.now(); if (ac) audio(true); }
+function starting() { if (!v.no) v.pause(); v2.pause(); v2.to = v2.key = null; loud(v, 0); held = true; begin = performance.now(); if (ac) audio(true); }
 function started(now) {
   const h = at(T); if (!h || now - begin < 4000 && (want != null || v.seeking || v.readyState < 2 || v.readyState < 3 && now - begin < 600 || Object.values(AU).some(x => x.e.seeking) && now - begin < 1000)) return false;
   if (want == null && !v.seeking && Math.abs(v.currentTime - h.src) > .1 && now - begin < 4000) { goto(h.src); return false; }
   begin = null; held = false; hush = { e: v, t: v.currentTime, at: now }; v.play().then(() => { v.no = 0; }, e => { if (e.name == 'NotAllowedError') { v.no = 1; stop(); } }); return true;
 }
-function stop() { if (!playing) return; playing = held = false; begin = hush = null; v.pause(); v2.pause(); v2.to = null; for (const i in AU) AU[i].e.pause(); playIcon('play'); screen(); }
+function stop() { if (!playing) return; playing = held = false; begin = hush = null; v.pause(); v2.pause(); v2.to = v2.key = null; for (const i in AU) AU[i].e.pause(); playIcon('play'); screen(); }
 function loop() {
   if (!playing) return; const L = layout(), x = L[cur], now = performance.now(); if (!x) return stop();
   if (begin != null && !started(now)) { tick(); screen(); loop.id = requestAnimationFrame(loop); return; }
   if (hush && (hush.e != v || !v.seeking && v.currentTime > hush.t + .04 || now - hush.at > 1500)) { hush = null; loud(v, x.c.vol); }
   if (!v.seeking && want == null && v.readyState > 1) {
     slow = 0; const c = x.c, left = (c.out - v.currentTime) / c.speed, n = L[cur + 1] && { ...L[cur + 1], i: cur + 1, src: L[cur + 1].c.in }, join = n && n.c.m == c.m && Math.abs(n.c.in - c.out) < .05;
-    if (n && !join && left < 6) { prep(n); if (left < late && ready(n) && v2.paused) { v2.t0 = now; v2.play().catch(() => {}); } }
+    if (n && !join && left < 6) lead(n, left, now);
     if (left <= .012 || v.ended) {
       if (!n) { T = x.t1; stop(); tick(); return; }
       if (join) { T = n.t0; load(n); if (v.paused) v.play().catch(() => {}); }
-      else if (ready(n)) { const e = v2, s = e.t0 ?? now; held = false; if (e.paused) e.play().catch(() => {}); swap(); cur = n.i; loud(v, n.c.vol); T = n.t0; wait = 0; // 動き出すまでの時間を覚えて、次のつなぎ目で先回りする
-        const see = () => { if (e != v || !playing || performance.now() - s > 600) return; if (e.currentTime > n.c.in + .004) late = clamp(late * .6 + (performance.now() - s - (e.currentTime - n.c.in) / n.c.speed * 1000) / 1000 * .4, .015, .3); else requestAnimationFrame(see); }; see(); e.t0 = null; }
-      else { held = true; T = x.t1 - .001; v.pause(); wait ||= now; if (now - wait > 4000 || !urlOf(n.c.m)) { wait = 0; T = n.t0; load(n, true); v.play().catch(() => {}); } }
+      // 裏の動画がまだ頭まで来ていなければ、来るまでほんの少し待つ
+      else if (ready(n) && v2.t0 != null && ((n.c.in - v2.currentTime) / n.c.speed < .04 || wait && now - wait > 500)) { held = false; swap(); cur = n.i; pace(v, n.c); loud(v, n.c.vol); T = n.t0; wait = 0; }
+      else { held = true; T = x.t1 - .001; v.pause(); wait ||= now; if (v2.t0 == null && v2.pre > 0) v2.key = null; lead(n, 0, now); if (now - wait > 4000 || !urlOf(n.c.m)) { wait = 0; T = n.t0; load(n, true); v.play().catch(() => {}); } }
     } else { T = clamp(x.t0 + (v.currentTime - c.in) / c.speed, x.t0, x.t1);
       // 電話や通知などで止められたら、もう一度動かす。だめなら、止まった表示にそろえる
       if (v.paused) { wait ||= now; if (now - wait > 1500) return stop(); if (now - wait > 250) v.play().catch(() => {}); } else wait = 0; }
