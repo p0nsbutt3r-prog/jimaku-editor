@@ -59,7 +59,15 @@ const TURN = 'ー〜～―…‥（）()「」『』【】［］[]〔〕｛｝{}
 const plain = f => f.t == 'line' && !+f.b && !+f.x && !+f.y && +f.z == 100 && !+f.r && !f.only;
 const drop = c => { c.width = 0; };
 // 色つきの絵をぼかす（Safariはcanvasのぼかしに対応していないので、縮めて伸ばす）
-export function soften(c, r) { if (r < .6) return c; const n = Math.max(1, Math.round(Math.log2(r) + .6)); let a = c; for (let i = 0; i < n * 2; i++) { const dn = i < n, w = dn ? Math.max(1, Math.ceil(a.width / 2)) : i == n * 2 - 1 ? c.width : a.width * 2, h = dn ? Math.max(1, Math.ceil(a.height / 2)) : i == n * 2 - 1 ? c.height : a.height * 2, b = canvas(w, h), g = b.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(a, 0, 0, a.width, a.height, 0, 0, w, h); if (a != c) drop(a); a = b; } return a; }
+const TMP = []; // 途中の絵の置き場。毎回作ると、iPhoneで片づけが追いつかず動きが止まる
+export function soften(c, r) {
+  if (r < .6) return c; const n = Math.max(1, Math.round(Math.log2(r) + .6)), big = c.width * c.height > 2e6; let a = c, aw = c.width, ah = c.height;
+  for (let i = 0; i < n * 2; i++) {
+    const dn = i < n, end = i == n * 2 - 1, w = dn ? Math.max(1, Math.ceil(aw / 2)) : end ? c.width : aw * 2, h = dn ? Math.max(1, Math.ceil(ah / 2)) : end ? c.height : ah * 2; let b;
+    if (end || big) b = canvas(w, h); else { b = TMP[i] ??= canvas(); if (b.width < w || b.height < h) { b.width = Math.max(b.width, w); b.height = Math.max(b.height, h); } }
+    const g = b.getContext('2d'); g.globalCompositeOperation = 'copy'; g.imageSmoothingQuality = 'high'; g.drawImage(a, 0, 0, aw, ah, 0, 0, w, h); g.globalCompositeOperation = 'source-over'; if (big && a != c) drop(a); a = b; aw = w; ah = h;
+  } return a;
+}
 export function coarse(c, r) { r = Math.max(1, r); const w = Math.max(1, Math.round(c.width / r)), h = Math.max(1, Math.round(c.height / r)), a = canvas(w, h), b = canvas(c.width, c.height), g = b.getContext('2d'); a.getContext('2d').drawImage(c, 0, 0, w, h); g.imageSmoothingEnabled = false; g.drawImage(a, 0, 0, c.width, c.height); drop(a); return b; }
 // 形を外側へ太らせる。少しずつ大きくずらして重ねるので、太くても回数は少ない
 function fatten(c, R, sq) { let a = canvas(c.width, c.height), done = 0; a.getContext('2d').drawImage(c, 0, 0); while (done < R - .01) { const r = Math.min(R - done, done + 1.2), n = sq ? 8 : clamp(Math.ceil(r * 2.4), 8, 28), b = canvas(c.width, c.height), g = b.getContext('2d'); g.drawImage(a, 0, 0); for (let i = 0; i < n; i++) { const t = 2 * Math.PI * i / n, m = sq ? r / Math.max(Math.abs(Math.cos(t)), Math.abs(Math.sin(t))) : r; g.drawImage(a, Math.cos(t) * m, Math.sin(t) * m); } drop(a); a = b; done += r; } return a; }
@@ -129,31 +137,48 @@ function act(o, f, i, n, x, t, W, H) {
 }
 function reveal(x, t) { const s = x.s, d = Math.max(0, t - x.a), r = Math.max(0, x.b - t), n = x.n; let lo = 0, hi = n; if (+s.di) { const c = Math.min(n, Math.floor(d / s.di + 1e-6) + 1); if (s.dd == 'last') lo = n - c; else hi = c; } if (+s.hi) { const c = Math.min(n, Math.ceil(r / s.hi - 1e-6)); if (s.hd == 'last') hi = Math.min(hi, c); else lo = Math.max(lo, n - c); } return [lo, hi]; }
 // 画像を1枚、動きをつけて置く。px,pyは回転や拡大の中心、foot は足もとの高さ
-function put(g, c, o, px, py, foot, k) {
+// ぼかしとモザイクの途中の絵は、細かい段階ごとに1度だけ作って使い回す（毎コマ作り直すとカクつくため）
+const HUE = canvas(), hg = HUE.getContext('2d'); 
+const step = (v, r) => r ** Math.round(Math.log(v) / Math.log(r));
+function keep(x, key, make) {
+  x.more ??= new Map(); let c = x.more.get(key); if (c) return c; x.more.set(key, c = make()); x.px = (x.px || 0) + c.cv.width * c.cv.height;
+  for (const [q, d] of x.more) { if (x.px < 12e6 || q == key) break; x.px -= d.cv.width * d.cv.height; drop(d.cv); x.more.delete(q); } return c;
+}
+function put(g, c, o, px, py, foot, x, key) {
   if (o.al <= .001 || !o.sx || !o.sy) return; const y0 = o.foot ? foot : py; g.save(); g.globalAlpha *= clamp(o.al, 0, 1); g.translate(px + o.dx, y0 + o.dy); if (o.rot) g.rotate(o.rot * Math.PI / 180); if (o.sk) g.transform(1, 0, -Math.tan(clamp(o.sk, -85, 85) * Math.PI / 180), 1, 0, 0); if (o.sx != 1 || o.sy != 1) g.scale(o.sx, o.sy); g.translate(-px, -y0);
   if (o.clip) { const [d, p] = o.clip, w = c.w * p, h = c.h * p; g.beginPath(); g.rect(d == 'left' ? c.x + c.w - w : c.x, d == 'up' ? c.y + c.h - h : c.y, d == 'left' || d == 'right' ? w : c.w, d == 'up' || d == 'down' ? h : c.h); g.clip(); }
-  let q = c.cv; const sc = q.width / c.w, step = f => { const z = f(q); if (z != q) { if (q != c.cv) drop(q); q = z; } }; let mx = 0, my = 0;
-  if (o.hue != null) step(q => { const z = canvas(q.width, q.height), a = z.getContext('2d'); a.drawImage(q, 0, 0); a.globalCompositeOperation = 'multiply'; a.fillStyle = `hsl(${o.hue} 100% 66%)`; a.fillRect(0, 0, z.width, z.height); a.globalCompositeOperation = 'destination-in'; a.drawImage(q, 0, 0); return z; });
-  if (o.blur > .3) { mx = my = Math.ceil(o.blur * 2.4 * sc); step(q => { const z = canvas(q.width + mx * 2, q.height + my * 2); z.getContext('2d').drawImage(q, mx, my); return z; }); step(q => soften(q, o.blur * sc)); } if (o.mos > 1) step(q => coarse(q, o.mos * sc));
-  g.drawImage(q, c.x - mx / sc, c.y - my / sc, c.w + mx * 2 / sc, c.h + my * 2 / sc); if (q != c.cv) drop(q); g.restore();
+  const sc = c.cv.width / c.w; let q = c.cv, m = 0; const bl = o.blur > .3 ? step(o.blur, 1.25) : 0, mo = o.mos > 1 ? step(o.mos, 1.2) : 0;
+  if (bl || mo) { const d = keep(x, `${key}|${bl}|${mo}`, () => { let z = c.cv, m = 0; const next = n => { if (n != z) { if (z != c.cv) drop(z); z = n; } }; if (bl) { m = Math.ceil(bl * 2.4 * sc); const p = canvas(z.width + m * 2, z.height + m * 2); p.getContext('2d').drawImage(z, m, m); next(p); next(soften(z, bl * sc)); } if (mo) next(coarse(z, mo * sc)); return { cv: z, m }; }); q = d.cv; m = d.m; }
+  const w = q.width, h = q.height, D = [c.x - m / sc, c.y - m / sc, c.w + m * 2 / sc, c.h + m * 2 / sc];
+  if (o.hue != null) { if (HUE.width < w || HUE.height < h) { HUE.width = Math.max(HUE.width, w); HUE.height = Math.max(HUE.height, h); } hg.globalCompositeOperation = 'copy'; hg.drawImage(q, 0, 0); hg.globalCompositeOperation = 'multiply'; hg.fillStyle = `hsl(${o.hue} 100% 66%)`; hg.fillRect(0, 0, w, h); hg.globalCompositeOperation = 'destination-in'; hg.drawImage(q, 0, 0); g.drawImage(HUE, 0, 0, w, h, ...D); }
+  else g.drawImage(q, ...D); g.restore();
+}
+// x の、lo番目からhi番目の手前までの絵。1度作ったら使い回す
+const isMove = f => f.on && /^[ir][A-Z]/.test(f.t), each = f => +f.sg > 0 || f.ch;
+function scale(x, k) { const s = x.s, top = Math.max(+s.zoom, ...(s.an?.zoom?.m ? s.an.zoom.v : [0])) / 100, q = k * clamp(top, 1, 3); if (x.pk != q) { free(x); x.pk = q; } x.pics ??= new Map(); }
+function pic(x, lo, hi, part) { const key = part + lo + ':' + hi; let c = x.pics.get(key); if (!c) { if (part == 'all') for (const [a, b] of x.pics) if (a.startsWith('all') && x.pics.size > 2) { drop(b.cv); x.pics.delete(a); } x.pics.set(key, c = paint(x, x.pk, lo, hi, part)); c.key = key; } return c; }
+// これから出る字幕の絵を、まだなければ1枚だけ作る。作ったら true
+export function warm(x, k) {
+  const s = x.s; scale(x, k); const n = x.pics.size, M = s.fx.filter(isMove);
+  if (!M.some(each)) { if (+s.di || +s.hi) return false; pic(x, 0, x.n, 'all'); return x.pics.size > n; }
+  if (s.fx.some(f => f.on && /^(box|frame)$/.test(f.t))) pic(x, 0, 1e9, 'back'); if (x.pics.size > n) return true; for (const r of x.G) if (r.t != ' ' && r.t != '　') { pic(x, r.i, r.i + 1, 'text'); if (x.pics.size > n) return true; } return false;
 }
 // 字幕を1コマぶん描く。still なら動きの途中ではなく、出そろった姿で描く
 export function show(g, x, t, k, W, H, still) {
   const s = x.s, d = t - x.a, D = x.b - x.a, V = q => still ? +s[q] : moving(+s[q], s.an?.[q], d, D), zm = Math.max(0, V('zoom')) / 100; let al = clamp(V('op') / 100, 0, 1), [lo, hi] = still ? [0, x.n] : reveal(x, t); if (!still) { if (+s.fi) al *= clamp(d / s.fi, 0, 1); if (+s.fo) al *= clamp((x.b - t) / s.fo, 0, 1); } if (al <= .001 || !zm || hi <= lo) return;
-  const top = Math.max(+s.zoom, ...(s.an?.zoom?.m ? s.an.zoom.v : [0])) / 100, q = k * clamp(top, 1, 3); if (x.pk != q) { free(x); x.pk = q; } x.pics ??= new Map();
-  const pic = (lo, hi, part) => { const key = part + lo + ':' + hi; let c = x.pics.get(key); if (!c) { if (part == 'all') for (const [a, b] of x.pics) if (a.startsWith('all') && x.pics.size > 2) { drop(b.cv); x.pics.delete(a); } x.pics.set(key, c = paint(x, q, lo, hi, part)); } return c; };
-  const M = still ? [] : s.fx.filter(f => f.on && /^[ir][A-Z]/.test(f.t)), each = f => +f.sg > 0 || f.ch, A = M.filter(f => !each(f)), B = M.filter(each), o = still0(); for (const f of A) act(o, f, 0, 1, x, t, W, H);
+  scale(x, k);
+  const M = still ? [] : s.fx.filter(isMove), A = M.filter(f => !each(f)), B = M.filter(each), o = still0(); for (const f of A) act(o, f, 0, 1, x, t, W, H);
   const [ax, ay] = anchor(x), rot = V('rot'), cx = x.x, cy = x.y - x.h / 2; g.save(); g.globalCompositeOperation = s.blend || 'source-over'; g.scale(k, k); g.translate(ax + (V('x') - s.x) / 100 * W, ay - (V('y') - s.y) / 100 * H); if (rot) g.rotate(rot * Math.PI / 180); g.scale(zm * (s.inv ? -1 : 1), zm); g.translate(-ax, -ay); g.globalAlpha = al;
-  if (!B.length) put(g, pic(lo, hi, 'all'), o, cx, cy, x.y, k);
+  if (!B.length) { const c = pic(x, lo, hi, 'all'); put(g, c, o, cx, cy, x.y, x, c.key); }
   else {
-    const X0 = x.x - x.w / 2, Y0 = x.y - x.h, L = x.G.filter(r => r.i >= lo && r.i < hi).map(r => { const p = still0(); for (const f of B) act(p, f, r.i, x.n, x, t, W, H); return { r, p }; }); if (s.fx.some(f => f.on && /^(box|frame)$/.test(f.t))) { const e = { ...o }; if (B.every(f => FX[f.t].io)) e.al *= Math.max(...L.map(q => clamp(q.p.al, 0, 1)), 0); put(g, pic(0, 1e9, 'back'), e, cx, cy, x.y, k); }
+    const X0 = x.x - x.w / 2, Y0 = x.y - x.h, L = x.G.filter(r => r.i >= lo && r.i < hi).map(r => { const p = still0(); for (const f of B) act(p, f, r.i, x.n, x, t, W, H); return { r, p }; }); if (s.fx.some(f => f.on && /^(box|frame)$/.test(f.t))) { const e = { ...o }; if (B.every(f => FX[f.t].io)) e.al *= Math.max(...L.map(q => clamp(q.p.al, 0, 1)), 0); put(g, pic(x, 0, 1e9, 'back'), e, cx, cy, x.y, x, 'back'); }
     // 全体の動きの中で、1文字ずつの動きをつける
     g.globalAlpha *= clamp(o.al, 0, 1); g.translate(cx + o.dx, (o.foot ? x.y : cy) + o.dy); if (o.rot) g.rotate(o.rot * Math.PI / 180); if (o.sk) g.transform(1, 0, -Math.tan(o.sk * Math.PI / 180), 1, 0, 0); g.scale(o.sx, o.sy); g.translate(-cx, -(o.foot ? x.y : cy)); if (o.clip) { const [d, p] = o.clip, e = x.pad + s.size, a = X0 - e, b = Y0 - e, w = x.w + e * 2, h = x.h + e * 2; g.beginPath(); g.rect(d == 'left' ? a + w * (1 - p) : a, d == 'up' ? b + h * (1 - p) : b, d == 'left' || d == 'right' ? w * p : w, d == 'up' || d == 'down' ? h * p : h); g.clip(); }
-    for (const { r, p } of L) { if (p.al <= .001 || r.t == ' ' || r.t == '　') continue; if (o.hue != null) p.hue ??= o.hue; p.blur += o.blur; p.mos = Math.max(p.mos, o.mos); const px = X0 + r.x + (s.vert ? r.z : r.w) / 2, by = Y0 + r.y + (s.vert ? r.w : r.z * .1); put(g, pic(r.i, r.i + 1, 'text'), p, px, by - (s.vert ? r.w / 2 : r.z * .5), by, k); }
+    for (const { r, p } of L) { if (p.al <= .001 || r.t == ' ' || r.t == '　') continue; if (o.hue != null) p.hue ??= o.hue; p.blur += o.blur; p.mos = Math.max(p.mos, o.mos); const px = X0 + r.x + (s.vert ? r.z : r.w) / 2, by = Y0 + r.y + (s.vert ? r.w : r.z * .1); put(g, pic(x, r.i, r.i + 1, 'text'), p, px, by - (s.vert ? r.w / 2 : r.z * .5), by, x, 't' + r.i); }
   }
   g.restore();
 }
-export function free(x) { if (x.pics) for (const p of x.pics.values()) p.cv.width = 0; x.pics = null; }
+export function free(x) { if (x.pics) for (const p of x.pics.values()) p.cv.width = 0; if (x.more) for (const p of x.more.values()) p.cv.width = 0; x.pics = x.more = null; x.px = 0; }
 // 選んでいる字幕の枠
 export function frame(g, x, k) { const [ax, ay] = anchor(x), b = boxOf(x), z = x.s.zoom / 100; g.save(); g.translate(ax * k, ay * k); g.rotate(x.s.rot * Math.PI / 180); g.strokeRect((b.x - ax) * k * z * (x.s.inv ? -1 : 1), (b.y - ay) * k * z, b.w * k * z * (x.s.inv ? -1 : 1), b.h * k * z); g.restore(); }
 
