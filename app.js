@@ -688,10 +688,22 @@ const ymmOut = guard(async () => {
 
 // ---------- Claudeに編集してもらう ----------
 const usedMedia = () => Object.values(P.media).filter(m => !m.blank && (P.clips.some(c => c.m == m.id) || P.audio.some(a => a.m == m.id)));
-const keySheet = async () => {
-  const i = lab(el('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, style: 'width:100%' }), '鍵');
-  return await sheet('最初に1回だけ、つなぎます', '動画の軽いコピーは、あなただけが見られるGitHubの置き場所に入れます。そこへ送るための鍵を作ってください。', [btn('GitHubで鍵を作る', () => open(R.newKey(), '_blank', 'noopener'), 'wide', 'folder'), el('ol', { className: 'steps' }, el('li', {}, '「Repository access」で「Only select repositories」を選び、jimaku-relay を選びます。'), el('li', {}, '「Permissions」に「Contents」があり、「Read and write」になっているのを確かめます。'), el('li', {}, '「Generate token」を押し、出てきた文字をコピーします。'), el('li', {}, 'この画面に戻って、下に貼ります。')), i, note('鍵はこのスマホの中だけに保存します。ほかの人やClaudeとのチャットには貼らないでください。')], [['やめる', null], ['つなぐ', async () => { let ok; await guard(async () => { await job('つないでいます', () => R.connect(i.value)); ok = 1; })(); return ok; }, 'main']]);
+// GitHubの画面に出るものを、そのままの言葉で小さく描いて見せる
+const pic = (...k) => el('div', { className: 'gh', ariaHidden: 'true' }, ...k), stepBox = (n, t, d, p) => el('li', {}, el('b', {}, t), el('p', {}, d), p);
+const keyHow = async () => {
+  setTimeout(() => { document.activeElement?.blur?.(); $('sheet').scrollTop = 0; }, 30); const link = el('a', { className: 'go', href: R.newKey(), target: '_blank', rel: 'noopener', onclick: () => setTimeout(() => $('sheet').querySelector('.acts button:last-child')?.click(), 600) }, 'GitHubを開く');
+  return sheet('鍵を作ります（最初の1回だけ）', '動画をあなた専用の場所へ送るための合言葉です。英語のページで、することは3つだけです。', [el('ol', { className: 'keys' },
+    stepBox(1, '置き場所を選ぶ', 'いちばん下の丸を押し、次に出るボタンから jimaku-relay を選びます。', pic(el('span', { className: 'o' }, 'All repositories'), el('span', { className: 'o on' }, 'Only select repositories'), el('span', { className: 'b' }, 'Select repositories ▾'))),
+    stepBox(2, '鍵を作る', 'ほかは変えず、いちばん下の緑のボタンを押します。確認が出たら、もう一度押します。', pic(el('span', { className: 'b g' }, 'Generate token'))),
+    stepBox(3, '鍵をコピーする', '右の四角いマークでコピーし、このアプリに戻ります。この文字は一度しか出ません。', pic(el('span', { className: 'k' }, 'github_pat_11AB…'), el('span', { className: 'b' }, '⧉')))),
+    note('先にこの画面のスクリーンショットを撮っておくと、説明を見ながらできます。'), link], [['やめる', null], ['コピーできた', 1]]);
 };
+const keyPaste = async () => {
+  const i = lab(el('input', { type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', autocapitalize: 'off', spellcheck: false, style: 'width:100%' }), '鍵');
+  const paste = btn('コピーした鍵を貼る', async () => { try { i.value = (await navigator.clipboard.readText()).trim(); } catch { i.focus(); return toast('下の欄を長く押して、「ペースト」を選んでください。'); } toast(/^(github_pat_|ghp_)/.test(i.value) ? '貼りました。「つなぐ」を押してください。' : 'コピーされているのは鍵ではないようです。GitHubで鍵の右の四角いマークを押してください。'); }, 'wide', 'copy');
+  return sheet('鍵を貼ってください', 'GitHubでコピーした、「github_pat_」から始まる文字です。', [paste, el('div', { style: 'height:10px' }), i, btn('GitHubが開かないときは、リンクをコピー', () => navigator.clipboard.writeText(R.newKey()).then(() => toast('コピーしました。Safariのアドレス欄に貼って開いてください。'), () => toast('コピーできませんでした')), 'text'), note('鍵はこのスマホの中だけに保存します。Claudeとのチャットや、ほかの人には送らないでください。')], [['作り方に戻る', 'back'], ['つなぐ', async () => { let ok; await guard(async () => { await job('つないでいます', () => R.connect(i.value)); ok = 1; })(); return ok; }, 'main']]);
+};
+const keySheet = async () => { let at = 0; try { at = +localStorage.getItem('jimaku-key') || 0; } catch {} for (;;) { const r = at ? await keyPaste() : await keyHow(); if (r == null) return; if (r == 'back') { at = 0; continue; } if (at) { try { localStorage.removeItem('jimaku-key'); } catch {} toast('つながりました'); return 1; } at = 1; try { localStorage.setItem('jimaku-key', 1); } catch {} } };
 const askText = b => `スマホアプリから動画を送りました。置き場所 jimaku-relay の「${b.name}」を編集してください。` + (b.ask ? `\n\n${b.ask}` : '');
 const copyAsk = b => navigator.clipboard.writeText(askText(b)).then(() => toast('コピーしました。Claudeのチャットに貼ってください。'), () => sheet('この文章をClaudeに送ってください', '', [el('textarea', { value: askText(b), rows: 5, readOnly: true, style: 'width:100%' })], [['閉じる', null, 'main']]));
 const claude = guard(async () => {
