@@ -52,6 +52,23 @@ export async function voice16k(file, m, signal, prog) {
 export function peaksOf(x) { const o = []; for (let i = 0; i < x.length; i += 800) { let p = 0; for (let j = i; j < Math.min(x.length, i + 800); j += 2) p = Math.max(p, Math.abs(x[j])); o.push(+Math.sqrt(p).toFixed(2)); } return o; }
 
 // ---------- 書き出し ----------
+// Claudeに渡す軽いコピー。1秒に2コマの小さな映像と、聞き取りに足りる音だけにして、5分ごとのMP4に分ける。時刻は元の動画と同じ
+export const PART = 300;
+export const parts = m => Math.max(1, Math.ceil((m.dur - .5) / PART));
+export async function light(file, m, signal, prog, done, skip = 0) {
+  const n = parts(m), k = Math.min(1, 360 / Math.min(m.w || 360, m.h || 360)), w = Math.round(m.w * k / 2) * 2, h = Math.round(m.h * k / 2) * 2, cfg = { numberOfChannels: 1, sampleRate: 48000, bitrate: 64000 };
+  if (m.audio && !await MB.canEncodeAudio('aac', cfg)) { globalThis[Symbol.for('@mediabunny/aac-encoder:workerUrl')] = new URL('lib/mediabunny-aac-encoder.worker.js', location.href).href; (await import('./lib/mediabunny-aac-encoder.min.mjs')).registerAacEncoder(); }
+  for (let i = skip; i < n; i++) {
+    const a = i * PART, b = i == n - 1 ? m.dur : a + PART, t = new MB.BufferTarget(), out = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: t }), inp = open(file); let vs, as, cv, sink, ts;
+    try {
+      if (m.video) { cv = canvas(w, h); vs = new MB.CanvasSource(cv, { codec: 'avc', bitrate: 130000, keyFrameInterval: 10, latencyMode: 'quality' }); out.addVideoTrack(vs, { frameRate: 2 }); }
+      if (m.audio) { as = new MB.AudioBufferSource({ codec: 'aac', bitrate: 64000 }); out.addAudioTrack(as); } await out.start();
+      const sound = (async () => { if (!as) return; for await (const [x] of pcm(await inp.getPrimaryAudioTrack(), a, b, 48000, 1)) { stopIf(signal); if (!x.length) continue; const q = new AudioBuffer({ length: x.length, numberOfChannels: 1, sampleRate: 48000 }); q.copyToChannel(x, 0); await as.add(q); } as.close(); })();
+      const pic = (async () => { if (!vs) return; ts = Array.from({ length: Math.ceil((b - a) * 2) }, (_, j) => Math.min(a + j / 2, m.dur - .01)); const g = cv.getContext('2d', { alpha: false }); let j = 0; for await (const s of new MB.VideoSampleSink(await inp.getPrimaryVideoTrack()).samplesAtTimestamps(ts)) { stopIf(signal); if (s) { s.draw(g, 0, 0, w, h); s.close(); } await vs.add(j / 2, .5); j++; prog?.((a + j / 2) / m.dur); } vs.close(); })();
+      await Promise.all([sound, pic]); await out.finalize(); await done(new Uint8Array(t.buffer), i, n);
+    } catch (e) { try { await out.cancel(); } catch {} throw e; } finally { inp.dispose(); }
+  }
+}
 // YMM4のプロジェクトで動画のない時間を埋める、真っ黒で音のない動画
 export async function black(sec, signal, prog) {
   const cv = canvas(320, 180), g = cv.getContext('2d', { alpha: false }), t = new MB.BufferTarget(), out = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: t }), vs = new MB.CanvasSource(cv, { codec: 'avc', bitrate: 1e5, keyFrameInterval: 2 }), n = Math.ceil(sec * 10);
