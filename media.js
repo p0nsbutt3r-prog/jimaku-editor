@@ -52,6 +52,11 @@ export async function voice16k(file, m, signal, prog) {
 export function peaksOf(x) { const o = []; for (let i = 0; i < x.length; i += 800) { let p = 0; for (let j = i; j < Math.min(x.length, i + 800); j += 2) p = Math.max(p, Math.abs(x[j])); o.push(+Math.sqrt(p).toFixed(2)); } return o; }
 
 // ---------- 書き出し ----------
+// YMM4のプロジェクトで動画のない時間を埋める、真っ黒で音のない動画
+export async function black(sec, signal, prog) {
+  const cv = canvas(320, 180), g = cv.getContext('2d', { alpha: false }), t = new MB.BufferTarget(), out = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: 'in-memory' }), target: t }), vs = new MB.CanvasSource(cv, { codec: 'avc', bitrate: 1e5, keyFrameInterval: 2 }), n = Math.ceil(sec * 10);
+  out.addVideoTrack(vs, { frameRate: 10 }); await out.start(); g.fillRect(0, 0, 320, 180); for (let i = 0; i < n; i++) { stopIf(signal); await vs.add(i / 10, .1); if (i % 50 == 0) prog?.(i / n); } vs.close(); await out.finalize(); return new File([t.buffer], 'black.mp4', { type: 'video/mp4' });
+}
 export async function support() {
   const no = []; if (!('VideoDecoder' in self) || !('VideoEncoder' in self)) no.push('映像'); return no;
 }
@@ -68,7 +73,7 @@ export async function render(job, signal, prog) {
   const out = new MB.Output({ format: new MB.Mp4OutputFormat({ fastStart: false }), target }), vs = new MB.CanvasSource(cv, { codec, bitrate: rate, keyFrameInterval: 2, latencyMode: 'quality' }), as = new MB.AudioBufferSource({ codec: ac, bitrate: 192000 });
   out.addVideoTrack(vs, { frameRate: fps }); out.addAudioTrack(as);
   const segs = []; let t = 0, end = 0; for (const c of job.clips) { end += (c.out - c.in) / c.speed; const n = Math.max(1, Math.round(end * fps) - t); segs.push({ c, f0: t, n }); t += n; } const total = t, len = Math.round(total / fps * RATE);
-  const tracks = [...segs.map(({ c, f0, n }) => ({ a: Math.round(f0 / fps * RATE), b: Math.round((f0 + n) / fps * RATE), vol: c.vol, make: () => c.m.audio && c.vol > 0 ? reader(c.file, c.in, c.m.dur) : null, speed: c.speed })), ...job.audio.map(q => { const a = Math.round(q.t * RATE), span = q.loop ? len - a : Math.min(len - a, Math.round((q.out - q.in) * RATE)); return { a, b: a + span, vol: q.vol, fi: q.fi * RATE, fo: q.fo * RATE, speed: 1, make: () => reader(q.file, q.in, q.loop ? q.m.dur : q.out, q.loop) }; })].filter(q => q.b > q.a);
+  const tracks = [...segs.map(({ c, f0, n }) => ({ a: Math.round(f0 / fps * RATE), b: Math.round((f0 + n) / fps * RATE), vol: c.vol, make: () => c.m.audio && c.vol > 0 ? reader(c.file, c.in, c.m.dur) : null, speed: c.speed })), ...job.audio.map(q => { const a = Math.round(q.t * RATE), span = Math.min(len - a, q.loop ? Math.round((q.len ?? 1e6) * RATE) : Math.round((q.out - q.in) * RATE)); return { a, b: a + span, vol: q.vol, fi: q.fi * RATE, fo: q.fo * RATE, speed: 1, make: () => reader(q.file, q.in, q.loop ? q.m.dur : q.out, q.loop) }; })].filter(q => q.b > q.a);
   const lim = limiter(); let done = 0;
   const sound = async to => { // toまでの音をまぜて渡す
     while (done < Math.min(to, len)) {

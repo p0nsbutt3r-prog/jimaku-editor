@@ -80,7 +80,7 @@ export async function blend(tracks, done, n) {
 export function mixer(clips, audio, total, from) {
   const len = Math.round(total * RATE), tracks = [], lim = limiter(); let t = 0, done = Math.round(from * RATE), shut = false;
   for (const c of clips) { const a = Math.round(t * RATE); t += (c.out - c.in) / c.speed; tracks.push({ a, b: Math.round(t * RATE), vol: c.vol, speed: c.speed, make: o => c.file && c.m.audio && c.vol > 0 ? reader(c.file, c.in + o / RATE * c.speed, c.m.dur, false, true) : null }); }
-  for (const q of audio) { const a = Math.round(q.t * RATE), span = q.loop ? len - a : Math.min(len - a, Math.round((q.out - q.in) * RATE)); tracks.push({ a, b: a + span, vol: q.vol, fi: q.fi * RATE, fo: q.fo * RATE, speed: 1, make: o => q.file ? reader(q.file, q.loop ? (q.in + o / RATE) % q.m.dur : q.in + o / RATE, q.loop ? q.m.dur : q.out, q.loop, true) : null }); }
+  for (const q of audio) { const a = Math.round(q.t * RATE), span = Math.min(len - a, q.loop ? Math.round((q.len ?? 1e6) * RATE) : Math.round((q.out - q.in) * RATE)); tracks.push({ a, b: a + span, vol: q.vol, fi: q.fi * RATE, fo: q.fo * RATE, speed: 1, make: o => q.file ? reader(q.file, q.loop ? (q.in + o / RATE) % q.m.dur : q.in + o / RATE, q.loop ? q.m.dur : q.out, q.loop, true) : null }); }
   return { async next(sec) { const n = Math.min(Math.round(sec * RATE), len - done); if (n <= 0 || shut) return null; const mix = await blend(tracks, done, n); lim(mix); done += n; return mix; }, async close() { shut = true; for (const q of tracks) { await q.rd?.close(); q.rd = null; } } };
 }
 
