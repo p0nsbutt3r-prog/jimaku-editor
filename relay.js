@@ -38,4 +38,4 @@ export const exists = name => call(`${at(K)}/git/ref/heads/${name}`, { miss: tru
 export async function remove(name) { try { await call(`${at(K)}/git/refs/heads/${name}`, { method: 'DELETE', miss: true }); } catch (e) { if (e.status != 422 || !/does not exist/i.test(e.detail)) throw e; } }
 // 消し忘れや、消すのに失敗したものを残さないように、30日たった枝を消す
 export async function sweep() { const old = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10).replace(/\D/g, ''); for (const r of await call(`${at(K)}/git/matching-refs/heads/job-?per_page=100`)) { const n = r.ref.slice(11); if (/^job-\d{12}-/.test(n) && n.slice(4, 12) < old) await remove(n); } }
-export const newKey = () => 'https://github.com/settings/personal-access-tokens/new?' + new URLSearchParams({ name: 'jimaku-app', description: 'スマホの字幕エディタ用', expires_in: '366', contents: 'write' });
+export const newKey = () => 'https://github.com/settings/personal-access-tokens/new?' + new URLSearchParams({ name: 'jimaku-app', description: 'スマホの字幕エディタ用', expires_in: '360', contents: 'write' });
